@@ -1,0 +1,14 @@
+# Brush Studio — runtime dependencies
+# Install AFTER requirements-torch.txt (which sets the correct PyTorch wheel index).
+
+# Core
+numpy>=1.24,<3
+opencv-python-headless>=4.8
+filelock>=3.16
+
+# SAM2 (Segment Anything Model 2) — click-to-mask
+# Installs without the CUDA extension so it works on Apple Silicon MPS and CPU.
+sam2>=1.0
+
+# FFmpeg wrapper (keeps audio on export without a system FFmpeg requirement)
+imageio-ffmpeg>=0.5.1,<1

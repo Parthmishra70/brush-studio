@@ -1,0 +1,11 @@
+# Brush Studio — PyTorch dependency
+# Run this file FIRST, then requirements.txt.
+#
+# Apple Silicon (M1/M2/M3) — MPS acceleration is included in the standard wheel.
+# Linux/Windows CPU-only build (smaller download, no CUDA needed):
+#   pip install -r requirements-torch.txt
+# Linux/Windows GPU (CUDA 12.1):
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
+#
+torch>=2.3.0
+torchvision>=0.18.0

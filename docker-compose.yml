@@ -1,0 +1,21 @@
+services:
+  brush-studio:
+    build: .
+    image: brush-studio:1.0.0
+    container_name: brush-studio
+    ports:
+      - "3000:3000"
+    environment:
+      # Set BRUSH_STUDIO_INSECURE_TLS=1 before "docker compose up" when a
+      # company proxy or antivirus breaks the HTTPS model download.
+      - BRUSH_STUDIO_INSECURE_TLS=${BRUSH_STUDIO_INSECURE_TLS:-0}
+    volumes:
+      # Projects: source videos, brush marks, exported results.
+      - brush-data:/data
+      # LaMa model cache (downloaded once, about 196 MB).
+      - brush-models:/models
+    restart: unless-stopped
+
+volumes:
+  brush-data:
+  brush-models:

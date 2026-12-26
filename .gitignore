@@ -1,0 +1,55 @@
+# ── Python ───────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# ── Virtual environment ───────────────────────────────────────────────────────
+.venv/
+venv/
+env/
+
+# ── Model checkpoints (large binary files — download via run.sh) ──────────────
+checkpoints/*.pt
+checkpoints/*.pth
+checkpoints/*.bin
+# Keep the directory itself
+!checkpoints/.gitkeep
+
+# ── Session data (user uploads & exports — never commit) ─────────────────────
+data/
+
+# ── OS junk ───────────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── Editor / IDE ──────────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ── Video / image files (user media) ─────────────────────────────────────────
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.jpg
+*.jpeg
+*.png
+*.gif
+# Exception: keep any intentional demo assets committed explicitly
+!assets/demo.gif
+
+# ── Logs & temp ───────────────────────────────────────────────────────────────
+*.log
+*.tmp
+.env

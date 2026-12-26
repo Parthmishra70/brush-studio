@@ -1,0 +1,7 @@
+.venv
+data
+shots
+dist
+__pycache__
+*.pyc
+*.log

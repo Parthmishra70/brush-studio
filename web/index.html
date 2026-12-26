@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brush Studio — paint & remove video watermarks</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2322d3a6'/%3E%3Cpath d='M9 22c4-1 8-5 12-12l2 1c-2 8-6 12-11 13l-3-2z' fill='%23081016'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- ================= TOP BAR ================= -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20c5-1 9-5 13-14l3 2c-2 9-7 14-13 15l-3-3z"/><path d="M14 4l4 3"/></svg>
+      </div>
+      <span class="brand-name">Brush Studio</span>
+      <span class="brand-tag" id="deviceTag">LaMa</span>
+    </div>
+
+    <div class="project">
+      <span class="proj-name" id="projName">No video loaded</span>
+      <span class="proj-meta muted" id="projMeta"></span>
+    </div>
+
+    <div class="top-actions">
+      <button class="btn ghost" id="importBtn" title="Import a video from your computer">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M4 20h16"/></svg>
+        Import video
+      </button>
+      <input id="fileInput" type="file" accept="video/*" hidden>
+      <button class="btn ghost" id="sampleBtn" title="Load the built-in sample clip">Load sample clip</button>
+      <button class="btn primary" id="processBtn" disabled title="Inpaint the painted areas and export the video">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3"/><path d="M12 18v3"/><path d="M3 12h3"/><path d="M18 12h3"/><path d="M5.6 5.6l2.1 2.1"/><path d="M16.3 16.3l2.1 2.1"/><path d="M18.4 5.6l-2.1 2.1"/><path d="M7.7 16.3l-2.1 2.1"/></svg>
+        Remove &amp; export
+      </button>
+    </div>
+  </header>
+
+  <!-- ================= WORKSPACE ================= -->
+  <div class="workspace">
+
+    <!-- left toolbar -->
+    <aside class="toolbar">
+      <button class="tool active" id="toolBrush" title="Brush (B)">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20c5-1 9-5 13-14l3 2c-2 9-7 14-13 15l-3-3z"/><path d="M14 4l4 3"/></svg>
+        <span>Brush</span>
+      </button>
+      <button class="tool" id="toolSam" title="SAM click (S) — click the watermark to auto-segment it">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M11 8v6M8 11h6"/><path d="M20 20l-3-3"/></svg>
+        <span>SAM</span>
+      </button>
+      <div class="tool-sep"></div>
+      <button class="tool" id="undoBtn" title="Undo (Ctrl+Z)" disabled>
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
+        <span>Undo</span>
+      </button>
+      <button class="tool" id="redoBtn" title="Redo (Ctrl+Shift+Z)" disabled>
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg>
+        <span>Redo</span>
+      </button>
+      <button class="tool danger" id="clearBtn" title="Clear all brush marks" disabled>
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+        <span>Clear</span>
+      </button>
+    </aside>
+
+    <!-- center: stage + transport -->
+    <main class="center">
+      <section class="stage" id="stage">
+        <div class="stage-empty" id="emptyState">
+          <div class="empty-icon">
+            <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 9l5 3-5 3V9z"/></svg>
+          </div>
+          <h2>Drop a video here</h2>
+          <p>or use <b>Import video</b> / <b>Load sample clip</b> above.</p>
+          <p class="muted small">Then paint over the watermark with the brush and press <b>Remove &amp; export</b>.</p>
+        </div>
+        <div class="canvas-wrap" id="canvasWrap" hidden>
+          <canvas id="videoCanvas"></canvas>
+          <canvas id="overlayCanvas"></canvas>
+          <canvas id="samCanvas"></canvas>
+          <div class="frame-badge" id="badge">FRAME 0</div>
+          <div class="paint-hint" id="paintHint">Drag to paint the watermark</div>
+          <div class="sam-hint hidden" id="samHint">Click on the watermark</div>
+          <div class="sam-confirm hidden" id="samConfirm">
+            <button class="btn primary small" id="samAcceptBtn">✓ Use this mask</button>
+            <button class="btn ghost small" id="samRetryBtn">↺ Click again</button>
+            <button class="btn ghost small" id="samCancelBtn">✕ Cancel</button>
+          </div>
+        </div>
+        <div class="stage-msg hidden" id="stageMsg"></div>
+      </section>
+
+      <div class="transport">
+        <div class="tp-group">
+          <button class="tp-btn" id="startBtn" title="First frame (Home)">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M6 5h2v14H6zM19 5v14l-9-7z"/></svg>
+          </button>
+          <button class="tp-btn" id="prevBtn" title="Previous frame (←)">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M16 5v14l-9-7z"/></svg>
+          </button>
+          <button class="tp-btn play" id="playBtn" title="Play / pause (Space)">
+            <svg class="ic-play" viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+            <svg class="ic-pause" viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>
+          </button>
+          <button class="tp-btn" id="nextBtn" title="Next frame (→)">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M8 5v14l9-7z"/></svg>
+          </button>
+          <button class="tp-btn" id="endBtn" title="Last frame (End)">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M16 5h2v14h-2zM5 5v14l9-7z"/></svg>
+          </button>
+        </div>
+        <div class="tp-readout">
+          <span class="pill" id="frameReadout">Frame — / —</span>
+          <span class="pill" id="timeReadout">00:00.00 / 00:00.00</span>
+          <span class="pill muted" id="fpsReadout">— fps</span>
+        </div>
+        <div class="tp-group right">
+          <button class="tp-btn wide" id="loopBtn" title="Loop playback">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l3 3-3 3"/><path d="M4 11V9a4 4 0 0 1 4-4h12"/><path d="M7 22l-3-3 3-3"/><path d="M20 13v2a4 4 0 0 1-4 4H4"/></svg>
+            <span>Loop</span>
+          </button>
+        </div>
+      </div>
+    </main>
+
+    <!-- right panel -->
+    <aside class="right">
+      <div class="panel-section">
+        <h3><span class="h-ic brush"></span>Brush</h3>
+        <div class="row between">
+          <span class="label">Size</span>
+          <span class="val" id="brushVal">34 px</span>
+        </div>
+        <input type="range" id="brushRange" min="8" max="160" step="1" value="34">
+        <div class="brush-row">
+          <div class="brush-preview"><span id="brushDot"></span></div>
+          <p class="hint">Paint over the watermark on the current frame. The mark is kept on every next frame. If the watermark moves, stop on that frame and paint it again there.</p>
+        </div>
+        <button class="btn block accent-soft" id="previewBtn" disabled>
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+          Preview this frame
+        </button>
+        <button class="btn block accent-soft" id="detectBtn" disabled>
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/><path d="M11 8v6M8 11h6"/></svg>
+          Auto-detect watermark
+        </button>
+        <label class="check" title="Median over 3 frames inside the painted area. Reduces flicker.">
+          <input type="checkbox" id="smoothChk" checked>
+          <span>Smooth flicker (median of 3 frames)</span>
+        </label>
+      </div>
+
+      <div class="panel-section marks-section">
+        <h3>Marks <span class="count" id="markCount">0</span></h3>
+        <div id="markList" class="mark-list">
+          <p class="hint" id="markEmpty">No brush marks yet. Paint the watermark on the frame.</p>
+        </div>
+      </div>
+
+      <div class="panel-section status-section">
+        <div class="kv"><span class="muted">Active on this frame</span><b id="activeMarks">0</b></div>
+        <div class="kv"><span class="muted">Carried to the end</span><b id="coverInfo">—</b></div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- ================= TIMELINE ================= -->
+  <footer class="timeline">
+    <div class="tl-head">
+      <div class="tl-title">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/><path d="M8 5v14"/></svg>
+        Timeline
+      </div>
+      <div class="tl-legend">
+        <span><i class="dot orange"></i> painted frame — carries to the end</span>
+        <span><i class="dot teal"></i> playhead</span>
+        <span class="muted">Click or drag here to move · orange markers jump to a mark</span>
+      </div>
+    </div>
+    <div class="tl-body" id="tlBody">
+      <div class="tl-ruler" id="tlRuler"></div>
+      <div class="tl-thumbs" id="tlThumbs"></div>
+      <div class="tl-range" id="tlRange"></div>
+      <div class="tl-marks" id="tlMarks"></div>
+      <div class="tl-playhead" id="playhead"><i class="knob"></i></div>
+    </div>
+  </footer>
+</div>
+
+<!-- ================= PREVIEW MODAL ================= -->
+<div class="modal hidden" id="previewModal">
+  <div class="modal-card preview-card">
+    <div class="modal-head">
+      <div>
+        <b id="previewTitle">Frame preview</b>
+        <span class="muted small" id="previewCaption"></span>
+      </div>
+      <button class="icon-btn" id="previewClose" title="Close">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="preview-body">
+      <img id="previewImg" alt="Preview of the inpainted frame">
+    </div>
+    <div class="modal-foot">
+      <span class="muted small">LaMa removes only the painted area. Other pixels stay the same.</span>
+      <button class="btn ghost" id="previewClose2">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- ================= PROCESS MODAL ================= -->
+<div class="modal hidden" id="processModal">
+  <div class="modal-card process-card">
+    <div class="modal-head">
+      <div>
+        <b id="procTitle">Removing the watermark…</b>
+        <span class="muted small" id="procSub">LaMa inpaint on CPU</span>
+      </div>
+      <button class="icon-btn hidden" id="procCloseX" title="Close">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+
+    <!-- running state -->
+    <div id="procRunning">
+      <div class="proc-bar"><div class="proc-fill" id="procBar"></div></div>
+      <div class="proc-stats">
+        <span id="procStats">Frame 0 / 0</span>
+        <span id="procEta" class="muted"></span>
+      </div>
+      <div class="proc-note muted small">Each frame is inpainted with LaMa. Keep this tab open.</div>
+      <div class="modal-foot">
+        <span></span>
+        <button class="btn ghost" id="procCancel">Cancel</button>
+      </div>
+    </div>
+
+    <!-- error state -->
+    <div id="procError" class="hidden">
+      <p class="error-text" id="procErrorText"></p>
+      <div class="modal-foot">
+        <span></span>
+        <button class="btn ghost" id="procErrorClose">Close</button>
+      </div>
+    </div>
+
+    <!-- result state -->
+    <div id="procResult" class="hidden">
+      <div class="res-tabs">
+        <button class="res-tab active" id="tabResult">Result</button>
+        <button class="res-tab" id="tabCompare">Before / after</button>
+        <span class="res-meta muted small" id="resMeta"></span>
+      </div>
+      <div class="res-body" id="resSingle">
+        <video id="resVideo" controls loop muted playsinline></video>
+      </div>
+      <div class="res-body compare hidden" id="resCompare">
+        <div class="cmp-col">
+          <video id="cmpOrig" controls loop muted playsinline></video>
+          <span class="cmp-tag">Before</span>
+        </div>
+        <div class="cmp-col">
+          <video id="cmpOut" controls loop muted playsinline></video>
+          <span class="cmp-tag after">After</span>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span class="muted small" id="resHint">Audio from the source video is kept.</span>
+        <div class="foot-actions">
+          <button class="btn ghost" id="procClose">Close</button>
+          <a class="btn primary" id="resDownload" download>
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></svg>
+            Download MP4
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+<div id="dropOverlay" class="drop-overlay hidden"><div>Drop the video to import it</div></div>
+
+<script src="app.js"></script>
+</body>
+</html>
