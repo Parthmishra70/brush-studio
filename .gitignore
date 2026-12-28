@@ -25,6 +25,9 @@ checkpoints/*.bin
 # ── Session data (user uploads & exports — never commit) ─────────────────────
 data/
 
+# ── Local test output (clip reports and check images) ─────────────────────────
+out/
+
 # ── OS junk ───────────────────────────────────────────────────────────────────
 .DS_Store
 Thumbs.db
