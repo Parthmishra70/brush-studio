@@ -5,14 +5,18 @@ Backend:
   * serves the editor UI (web/)
   * serves video frames for the preview and timeline
   * stores brush marks (strokes) per frame; a mark carries to all later frames
-  * previews / exports with LaMa inpainting; audio is copied from the source
+  * previews / exports: copy real pixels from nearby frames (temporal fill),
+    then LaMa inpainting for what is left; audio is copied from the source
+  * optional mask tracking follows a moving watermark frame by frame
   * stdlib HTTP server + OpenCV + the repo's LaMa adapter (no extra packages)
 """
 
+import hashlib
 import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import threading
@@ -22,6 +26,7 @@ from collections import OrderedDict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
+from urllib.request import urlopen
 
 import cv2
 import numpy as np
@@ -64,12 +69,6 @@ _lama = None
 _model_lock = threading.Lock()
 _infer_lock = threading.Lock()
 
-# ---------------------------------------------------------------------------
-# LaMa model (lazy, shared)
-# ---------------------------------------------------------------------------
-
-_lama = None
-
 
 def get_lama():
     global _lama
@@ -99,15 +98,79 @@ def get_device_label():
 
 _sam2_predictor = None
 _sam2_lock = threading.Lock()
-SAM2_CKPT   = Path(__file__).parent / "checkpoints" / "sam2.1_hiera_tiny.pt"
+SAM2_CKPT = Path(__file__).parent / "checkpoints" / "sam2.1_hiera_tiny.pt"
 SAM2_CONFIG = "configs/sam2.1/sam2.1_hiera_t"
+SAM2_URL = "https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt"
+SAM2_SIZE = 156008466
+SAM2_SHA256 = "7402e0d864fa82708a20fbd15bc84245c2f26dff0eb43a4b5b93452deb34be69"
+_sam2_download_lock = threading.Lock()
+
+
+def _file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _sam2_checkpoint_ok(path=SAM2_CKPT):
+    """True only for the exact official SAM2 checkpoint (size + SHA-256)."""
+    try:
+        return (
+            path.is_file()
+            and path.stat().st_size == SAM2_SIZE
+            and _file_sha256(path) == SAM2_SHA256
+        )
+    except OSError:
+        return False
+
+
+def ensure_sam2_checkpoint():
+    """Return True when the verified SAM2 checkpoint is on disk.
+
+    Downloads it once when it is missing or does not match the pinned
+    checksum. Set BRUSH_STUDIO_NO_DOWNLOAD=1 to forbid the download.
+    """
+    if _sam2_checkpoint_ok():
+        return True
+    with _sam2_download_lock:
+        if _sam2_checkpoint_ok():
+            return True
+        if os.environ.get("BRUSH_STUDIO_NO_DOWNLOAD") == "1":
+            print("SAM2 checkpoint missing and downloads are disabled", flush=True)
+            return False
+        tmp = SAM2_CKPT.with_name(SAM2_CKPT.name + ".tmp")
+        try:
+            SAM2_CKPT.parent.mkdir(parents=True, exist_ok=True)
+            ctx = None
+            flag = os.environ.get("BRUSH_STUDIO_INSECURE_TLS", "").strip().lower()
+            if flag in ("1", "true", "yes", "on"):
+                ctx = ssl._create_unverified_context()
+            print("Downloading SAM2 checkpoint (~156 MB) ...", flush=True)
+            with urlopen(SAM2_URL, timeout=60, context=ctx) as response, open(tmp, "wb") as stream:
+                shutil.copyfileobj(response, stream, 1024 * 1024)
+            if not _sam2_checkpoint_ok(tmp):
+                print("SAM2 checkpoint failed size/checksum check", flush=True)
+                tmp.unlink(missing_ok=True)
+                return False
+            os.replace(tmp, SAM2_CKPT)
+            print("SAM2 checkpoint ready", flush=True)
+            return True
+        except Exception as exc:
+            print(f"SAM2 checkpoint download failed: {exc}", flush=True)
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return False
 
 
 def get_sam2():
     global _sam2_predictor
     with _sam2_lock:
         if _sam2_predictor is None:
-            if not SAM2_CKPT.is_file():
+            if not ensure_sam2_checkpoint():
                 return None
             try:
                 import torch
@@ -135,7 +198,7 @@ def sam2_segment(frame_bgr, x_norm, y_norm):
     """
     predictor = get_sam2()
     if predictor is None:
-        raise RuntimeError("SAM2 checkpoint not found — download sam2.1_hiera_tiny.pt")
+        raise RuntimeError("SAM2 model is not available — see the server log")
 
     import numpy as np
     h, w = frame_bgr.shape[:2]
@@ -186,12 +249,31 @@ def sam2_segment(frame_bgr, x_norm, y_norm):
     }
 
 
-    global _lama
-    with _model_lock:
-        if _lama is None:
-            from lama_inpaint.runtime import LamaInpaint
-            _lama = LamaInpaint("auto")  # MPS on Apple Silicon, CUDA if available, else CPU
-        return _lama
+def sam2_box_mask(frame_bgr, box):
+    """Segment one object with a SAM2 box prompt (x0, y0, x1, y1 pixels).
+
+    Returns (mask_uint8 HxW, score) or None when SAM2 is not available.
+    """
+    predictor = get_sam2()
+    if predictor is None:
+        return None
+    h, w = frame_bgr.shape[:2]
+    x0, y0, x1, y1 = [float(v) for v in box]
+    x0 = max(0.0, min(w - 2.0, x0))
+    y0 = max(0.0, min(h - 2.0, y0))
+    x1 = max(x0 + 1.0, min(w - 1.0, x1))
+    y1 = max(y0 + 1.0, min(h - 1.0, y1))
+    rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+    with _infer_lock:
+        predictor.set_image(rgb)
+        masks, scores, _ = predictor.predict(
+            box=np.array([x0, y0, x1, y1], dtype=np.float32),
+            multimask_output=False,
+        )
+    mask = np.asarray(masks).reshape(-1, h, w)[0]
+    mask = (mask > 0.5).astype(np.uint8) * 255
+    score = float(np.asarray(scores).reshape(-1)[0])
+    return mask, score
 
 
 def inpaint(frame_bgr, mask):
@@ -202,6 +284,44 @@ def inpaint(frame_bgr, mask):
     if result.dtype != np.uint8:
         result = np.clip(result, 0, 255).astype(np.uint8)
     return np.ascontiguousarray(result)
+
+
+def fill_frame(frame_bgr, mask, neighbors=None, use_temporal=True):
+    """Fill the mask with the real background, then LaMa for what is left.
+
+    1. Copy real pixels from nearby frames where the watermark hides them
+       (temporal fill). These are the true background pixels, not a blur.
+    2. Inpaint only the pixels that no nearby frame can supply.
+
+    A still mark sits on the same pixels in every frame, so nearby frames
+    cannot show what is behind it. With `use_temporal=False` the whole mask
+    goes straight to LaMa.
+    """
+    if not mask.any():
+        return frame_bgr
+    if neighbors and use_temporal:
+        from lama_inpaint.temporal import temporal_fill
+
+        # Only a neighbour whose mark does not cover the whole current mark can
+        # show real pixels behind it. A still mark has none: skip the work.
+        target = mask > 0
+        sources = [(nb, nbm) for nb, nbm in neighbors if np.any(target & (nbm <= 0))]
+        if sources:
+            out, remaining = temporal_fill(frame_bgr, mask, sources)
+            if not remaining.any():
+                return out
+            return inpaint(out, remaining)
+    return inpaint(frame_bgr, mask)
+
+
+# Frame offsets (both sides) used to look for the hidden background.
+JOB_NEIGHBORS = (1, 2, 3, 4, 6, 8, 12)
+JOB_NEIGHBORS_BIG = (1, 2, 3, 5, 8)
+
+
+def neighbor_offsets(width, height):
+    """Offsets that fit into memory for this frame size."""
+    return JOB_NEIGHBORS_BIG if width * height > 1920 * 1080 else JOB_NEIGHBORS
 
 
 # ---------------------------------------------------------------------------
@@ -309,6 +429,133 @@ def build_mask(strokes, frame, width, height):
     return mask
 
 
+def strokes_signature(strokes, meta):
+    """Short fingerprint of the marks; the track cache is rebuilt when it changes."""
+    payload = json.dumps(strokes, sort_keys=True, separators=(",", ":"))
+    payload += f"|{meta['width']}x{meta['height']}|{meta['frames']}|track4"
+    return hashlib.sha1(payload.encode()).hexdigest()[:16]
+
+
+def read_track(sid):
+    d = sdir(sid)
+    if d is None:
+        return None
+    try:
+        return json.loads((d / "track.json").read_text())
+    except Exception:
+        return None
+
+
+def ensure_track(sid, meta, strokes, on_stage=None):
+    """Follow the mark drawn at the first mark frame through the rest of the video.
+
+    The result is cached in the session (track.json) and rebuilt when the
+    marks change. Returns the track dict, or None when tracking is not
+    possible (no marks, unreadable video, empty mask).
+    """
+    if not strokes:
+        return None
+    sig = strokes_signature(strokes, meta)
+    track = read_track(sid)
+    if track is not None and track.get("sig") == sig:
+        return track
+    if on_stage:
+        on_stage("tracking")
+    d = sdir(sid)
+    width, height, n = meta["width"], meta["height"], meta["frames"]
+    start = max(0, min(n - 1, min(int(s.get("frame", 0)) for s in strokes)))
+    cap = cv2.VideoCapture(str(d / meta["source"]))
+    track = None
+    if cap.isOpened():
+        try:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, start)
+            ok, first = cap.read()
+            if not ok:
+                first = None
+            start_mask = build_mask(strokes, start, width, height)
+            state = {"idx": start, "frame": first}
+
+            def read_frame(idx):
+                if idx == state["idx"]:
+                    return state["frame"]
+                if idx != state["idx"] + 1:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+                ok2, fr = cap.read()
+                if not ok2:
+                    state["idx"], state["frame"] = idx, None
+                    return None
+                state["idx"], state["frame"] = idx, fr
+                return fr
+
+            from lama_inpaint.tracking import track_mask
+
+            track = track_mask(read_frame, n, start, start_mask)
+        except Exception as exc:
+            print(f"watermark tracking failed: {exc}", flush=True)
+            track = None
+        finally:
+            cap.release()
+    if track is None:
+        if on_stage:
+            on_stage("filling")
+        return None
+    track["sig"] = sig
+    try:
+        _write_atomic(d / "track.json", json.dumps(track).encode())
+    except OSError:
+        pass
+    if on_stage:
+        on_stage("filling")
+    return track
+
+
+def mask_for_frame(meta, strokes, track, frame):
+    """Watermark mask at `frame`: tracked position when available, else static."""
+    w, h = meta["width"], meta["height"]
+    start = int(track.get("start", 0)) if track else 0
+    if track and frame >= start:
+        pos = (track.get("boxes") or {}).get(str(frame))
+        if pos is not None:
+            from lama_inpaint.tracking import decode_runs, soft_mask
+            mask = decode_runs(track.get("runs") or [], int(pos[0]), int(pos[1]), w, h)
+            # A mark that moved from its painted spot is often soft-edged
+            # (motion blur), so its mask grows a little; a still mark keeps
+            # the painted size exactly.
+            shape = track.get("shape") or {}
+            sx, sy = int(shape.get("x", pos[0])), int(shape.get("y", pos[1]))
+            if abs(int(pos[0]) - sx) + abs(int(pos[1]) - sy) > 3:
+                score = (track.get("scores") or {}).get(str(frame))
+                mask = soft_mask(mask, shape, score)
+            # Marks painted on a later frame add their own static region.
+            extra = [s for s in strokes if start < int(s.get("frame", 0)) <= frame]
+            if extra:
+                np.maximum(mask, build_mask(extra, frame, w, h), out=mask)
+            return mask
+    return build_mask(strokes, frame, w, h)
+
+
+def temporal_ok(track, frame):
+    """Temporal fill needs a crisp moved mark. A blurred or blooming mark at
+    `frame` has no clear edge, so LaMa fills it alone."""
+    if track is None:
+        return False
+    from lama_inpaint.tracking import soft_mark
+
+    return not soft_mark(track, frame)
+
+
+def track_moves(track):
+    """True when the tracked mark changes position by more than 2 pixels."""
+    boxes = (track or {}).get("boxes") or {}
+    # A frame where the tracker found nothing has no position (None).
+    values = [v for v in boxes.values() if v]
+    if len(values) < 2:
+        return False
+    xs = [int(v[0]) for v in values]
+    ys = [int(v[1]) for v in values]
+    return max(xs) - min(xs) > 2 or max(ys) - min(ys) > 2
+
+
 def probe_video(path):
     cap = cv2.VideoCapture(str(path))
     if not cap.isOpened():
@@ -364,7 +611,7 @@ def create_session(src_path, name, ext):
 
 def detect_watermark(sid, sample_frames=8):
     """
-    Auto-detect a bright sparkle/logo watermark in the bottom-right quadrant.
+    Auto-detect a bright, static logo or sparkle watermark anywhere in the frame.
     Uses temporal consistency: a watermark pixel is bright in EVERY sampled frame;
     background pixels vary. Returns normalised bbox (0-1) or None if not found.
     """
@@ -374,12 +621,6 @@ def detect_watermark(sid, sample_frames=8):
     d = sdir(sid)
     width, height = meta["width"], meta["height"]
     n = meta["frames"]
-
-    # Scan only the bottom-right 35% quadrant
-    roi_x = int(width * 0.65)
-    roi_y = int(height * 0.65)
-    roi_w = width - roi_x
-    roi_h = height - roi_y
 
     cap = cv2.VideoCapture(str(d / meta["source"]))
     if not cap.isOpened():
@@ -393,8 +634,7 @@ def detect_watermark(sid, sample_frames=8):
         ok, frame = cap.read()
         if not ok:
             continue
-        roi = frame[roi_y:, roi_x:]
-        grey = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        grey = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.float32)
         brightness_stack.append(grey)
 
     cap.release()
@@ -438,12 +678,13 @@ def detect_watermark(sid, sample_frames=8):
     # A 4-pointed sparkle is tall and thin — don't filter purely on size.
     best = None
     best_score = -1.0
+    max_area = width * height * 0.05
     for i in range(1, n_labels):
         cw = int(stats[i, cv2.CC_STAT_WIDTH])
         ch = int(stats[i, cv2.CC_STAT_HEIGHT])
         ca = int(stats[i, cv2.CC_STAT_AREA])
-        # Hard cap: no single dimension > 25% of the ROI
-        if cw > roi_w * 0.25 or ch > roi_h * 0.25:
+        # Hard cap: no single dimension > 35% of the frame, area <= 5% of the frame
+        if cw > width * 0.35 or ch > height * 0.35 or ca > max_area:
             continue
         cx = int(stats[i, cv2.CC_STAT_LEFT])
         cy = int(stats[i, cv2.CC_STAT_TOP])
@@ -462,10 +703,10 @@ def detect_watermark(sid, sample_frames=8):
     h = int(stats[best, cv2.CC_STAT_HEIGHT])
 
     pad = 25
-    abs_x1 = int(max(0,     roi_x + x - pad))
-    abs_y1 = int(max(0,     roi_y + y - pad))
-    abs_x2 = int(min(width,  roi_x + x + w + pad))
-    abs_y2 = int(min(height, roi_y + y + h + pad))
+    abs_x1 = int(max(0,     x - pad))
+    abs_y1 = int(max(0,     y - pad))
+    abs_x2 = int(min(width,  x + w + pad))
+    abs_y2 = int(min(height, y + h + pad))
 
     return {
         "x1": abs_x1, "y1": abs_y1,
@@ -545,25 +786,40 @@ def frame_jpeg(sid, idx, width=720, quality=86):
     return data
 
 
-def preview_frame(sid, frame_idx):
-    """Inpaint one frame with the saved strokes. Returns JPEG bytes or None if no mark."""
+def preview_frame(sid, frame_idx, track=False):
+    """Fill one frame with the saved marks. Returns JPEG bytes or None if no mark."""
     meta = read_meta(sid)
     if meta is None:
         return None
     strokes = read_strokes(sid)
     w, h = meta["width"], meta["height"]
     frame_idx = max(0, min(meta["frames"] - 1, int(frame_idx)))
-    mask = build_mask(strokes, frame_idx, w, h)
+    track_data = ensure_track(sid, meta, strokes) if track else None
+    mask = mask_for_frame(meta, strokes, track_data, frame_idx)
     if not mask.any():
         return None
     d = sdir(sid)
     cap = cv2.VideoCapture(str(d / meta["source"]))
     cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
     ok, frame = cap.read()
-    cap.release()
     if not ok:
+        cap.release()
         return None
-    out = inpaint(frame, mask)
+    use_temporal = track_moves(track_data)
+    neighbors = []
+    if use_temporal:
+        for off in neighbor_offsets(w, h):
+            for k in (frame_idx - off, frame_idx + off):
+                if k < 0 or k >= meta["frames"]:
+                    continue
+                cap.set(cv2.CAP_PROP_POS_FRAMES, k)
+                ok, nb = cap.read()
+                if ok:
+                    neighbors.append((nb, mask_for_frame(meta, strokes, track_data, k)))
+    cap.release()
+    out = fill_frame(
+        frame, mask, neighbors, use_temporal=use_temporal and temporal_ok(track_data, frame_idx)
+    )
     ok, buf = cv2.imencode(".jpg", out, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
     return buf.tobytes() if ok else None
 
@@ -593,7 +849,7 @@ def _median_frame(raw, target_idx):
     return out
 
 
-def _run_job(sid, smooth):
+def _run_job(sid, smooth, track=False):
     job = JOBS[sid]
     d = sdir(sid)
     try:
@@ -603,6 +859,12 @@ def _run_job(sid, smooth):
             raise RuntimeError("nothing to process: paint the watermark first")
         if FFMPEG is None:
             raise RuntimeError("FFmpeg was not found")
+        track_data = None
+        if track:
+            def _stage(name):
+                job["stage"] = name
+            track_data = ensure_track(sid, meta, strokes, on_stage=_stage)
+        job["stage"] = "filling"
         width, height, fps = meta["width"], meta["height"], meta["fps"]
         source = d / meta["source"]
         tmp_out = d / "out_tmp.mp4"
@@ -659,21 +921,34 @@ def _run_job(sid, smooth):
         if not cap.isOpened():
             proc.kill()
             raise RuntimeError("could not open the source video")
+        use_temporal = track_moves(track_data)
+        # The 3-frame median blends fills from neighbouring frames. That is
+        # safe for copied real pixels, but it ghosts a still mark when the
+        # background behind it moves (for example, a hand passes by).
+        smooth = bool(smooth) and use_temporal
 
         job.update(
             state="running",
+            stage="filling",
             frame=0,
             total=meta["frames"],
             started=time.time(),
             elapsed=0.0,
             error=None,
             smooth=bool(smooth),
+            track=bool(track_data),
         )
 
         written = 0
         raw = {}
         emit_idx = 0
         last_idx = -1
+        offsets = neighbor_offsets(width, height)
+        window = offsets[-1]
+        buffer = {}          # frame index -> (frame_bgr, mask), around the target
+        next_read = 0
+        next_emit = 0
+        eof = False
 
         def emit(frame_bgr):
             nonlocal written
@@ -701,29 +976,46 @@ def _run_job(sid, smooth):
                 for k in [k for k in raw if k < emit_idx - 1]:
                     raw.pop(k, None)
 
-        idx = -1
+        # Frames are kept in a sliding window so each frame can use its
+        # neighbours as the source of the real background.
         while True:
             if job.get("cancel"):
                 break
-            ok, frame = cap.read()
-            if not ok:
+            while not eof and next_read <= next_emit + window:
+                ok, frame = cap.read()
+                if not ok:
+                    eof = True
+                    break
+                buffer[next_read] = (
+                    frame,
+                    mask_for_frame(meta, strokes, track_data, next_read),
+                )
+                next_read += 1
+            if next_emit not in buffer:
                 break
-            idx += 1
-            mask = build_mask(strokes, idx, width, height)
-            if mask.any():
-                out = inpaint(frame, mask)
-                mask_used = mask
-            else:
-                out = frame
-                mask_used = mask
+            frame, mask = buffer[next_emit]
+            neighbors = []
+            for off in offsets:
+                for k in (next_emit - off, next_emit + off):
+                    if k in buffer:
+                        neighbors.append(buffer[k])
+            out = fill_frame(
+                frame,
+                mask,
+                neighbors,
+                use_temporal=use_temporal and temporal_ok(track_data, next_emit),
+            )
             if smooth:
-                raw[idx] = (out, mask_used)
-                last_idx = idx
+                raw[next_emit] = (out, mask)
+                last_idx = next_emit
                 flush_ready()
             else:
                 emit(out)
-            job["frame"] = idx + 1
+            job["frame"] = next_emit + 1
             job["elapsed"] = round(time.time() - job["started"], 1)
+            next_emit += 1
+            for k in [k for k in buffer if k < next_emit - window]:
+                buffer.pop(k, None)
 
         cap.release()
 
@@ -1070,8 +1362,9 @@ class Handler(BaseHTTPRequestHandler):
                     frame_idx = int(body.get("frame", 0))
                 except (TypeError, ValueError):
                     return self.send_error_json("bad frame", 400)
+                track = bool(body.get("track", False))
                 try:
-                    data = preview_frame(sid, frame_idx)
+                    data = preview_frame(sid, frame_idx, track)
                 except Exception as exc:
                     return self.send_error_json(f"preview failed: {exc}", 500)
                 if data is None:
@@ -1083,6 +1376,7 @@ class Handler(BaseHTTPRequestHandler):
             if what == "process":
                 body = self.read_json() or {}
                 smooth = bool(body.get("smooth", True))
+                track = bool(body.get("track", False))
                 if not read_strokes(sid):
                     return self.send_error_json("paint the watermark first", 400)
                 if not _job_lock.acquire(blocking=False):
@@ -1091,6 +1385,7 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 JOBS[sid] = {
                     "state": "running",
+                    "stage": "tracking" if track else "filling",
                     "frame": 0,
                     "total": meta["frames"],
                     "started": time.time(),
@@ -1099,7 +1394,7 @@ class Handler(BaseHTTPRequestHandler):
                     "cancel": False,
                 }
                 thread = threading.Thread(
-                    target=_run_job, args=(sid, smooth), daemon=True
+                    target=_run_job, args=(sid, smooth, track), daemon=True
                 )
                 thread.start()
                 return self.send_json(JOBS[sid])

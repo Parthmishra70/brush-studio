@@ -652,13 +652,13 @@
     updateButtons();
     const btn = $("previewBtn");
     const old = btn.innerHTML;
-    btn.textContent = "Inpainting frame…";
+    btn.textContent = "Filling frame…";
     try {
       await queueSave();
       const r = await fetch(`/api/session/${state.meta.id}/preview`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ frame }),
+        body: JSON.stringify({ frame, track: $("trackChk").checked }),
       });
       if (r.status === 409) {
         const t = await r.json().catch(() => ({}));
@@ -877,12 +877,13 @@
     if (state.playing) pausePlayback();
     await queueSave();
     const smooth = $("smoothChk").checked;
+    const track = $("trackChk").checked;
     let data = null;
     try {
       const r = await fetch(`/api/session/${state.meta.id}/process`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ smooth }),
+        body: JSON.stringify({ smooth, track }),
       });
       data = await r.json().catch(() => ({}));
       if (!r.ok) {
@@ -897,7 +898,9 @@
     updateButtons();
     $("procTitle").textContent = "Removing the watermark…";
     $("procSub").textContent =
-      `LaMa · ${($("deviceTag").textContent || "LaMa").toUpperCase()}` + (smooth ? " · 3-frame median smoothing" : "");
+      `Real-pixel fill + LaMa · ${($("deviceTag").textContent || "LaMa").toUpperCase()}` +
+      (track ? " · mask tracking" : "") +
+      (smooth ? " · 3-frame median smoothing" : "");
     $("procBar").style.width = "0%";
     $("procStats").textContent = "Frame 0 / " + (state.meta.frames || data.total || 0);
     $("procEta").textContent = "starting…";
@@ -945,6 +948,12 @@
   }
 
   function updateProcessProgress(job) {
+    if (job.state === "running" && job.stage === "tracking") {
+      $("procBar").style.width = "0%";
+      $("procStats").textContent = "Tracking the watermark…";
+      $("procEta").textContent = "finding the mask on every frame";
+      return;
+    }
     const total = job.total || (state.meta && state.meta.frames) || 1;
     const done = clamp(job.frame || 0, 0, total);
     const pct = total ? (done / total) * 100 : 0;

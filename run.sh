@@ -19,8 +19,6 @@ PORT="${PORT:-3000}"
 HOST="${HOST:-127.0.0.1}"
 PYTHON="${PYTHON:-python3}"
 
-SAM2_CKPT="checkpoints/sam2.1_hiera_tiny.pt"
-SAM2_URL="https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt"
 LAMA_CKPT="$HOME/.cache/torch/hub/checkpoints/big-lama.pt"
 LAMA_URL="https://github.com/Sanster/models/releases/download/add_big_lama/big-lama.pt"
 
@@ -46,18 +44,18 @@ if ! "$VPY" -c "import torch, cv2, numpy, filelock, imageio_ffmpeg, sam2" 2>/dev
     $PIP -r requirements-torch.txt
   fi
 
-  # Install remaining deps (SAM2 builds without CUDA extension automatically)
-  SAM2_BUILD_CUDA=0 $PIP -r requirements.txt
+  # Build tools for SAM2's setup.py, then the remaining deps. SAM2 is installed
+  # from Meta's official repository without the CUDA extension and without
+  # build isolation (the isolated build env tries to install PyTorch again).
+  $PIP setuptools wheel
+  SAM2_BUILD_CUDA=0 $PIP --no-build-isolation -r requirements.txt
   echo "[studio] Packages installed."
 fi
 
-# ── 3. SAM2 checkpoint ───────────────────────────────────────────────────────
+# ── 3. SAM2 checkpoint (download + SHA-256 check) ───────────────────────────
 mkdir -p checkpoints
-if [ ! -f "$SAM2_CKPT" ]; then
-  echo "[studio] Downloading SAM2 checkpoint (~148 MB) ..."
-  curl -L --progress-bar -o "$SAM2_CKPT" "$SAM2_URL"
-  echo "[studio] SAM2 checkpoint saved."
-fi
+echo "[studio] Checking SAM2 checkpoint ..."
+"$VPY" -c "import server; raise SystemExit(0 if server.ensure_sam2_checkpoint() else 1)"
 
 # ── 4. LaMa checkpoint ───────────────────────────────────────────────────────
 mkdir -p "$(dirname "$LAMA_CKPT")"

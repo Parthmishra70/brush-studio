@@ -7,6 +7,14 @@ from .model_store import ModelError, ensure_model, verify_stream
 from .processing import InpaintProcessor
 
 
+def _jit_load(stream, map_location):
+    """torch.jit.load, also on builds that keep it only in _serialization."""
+    loader = getattr(torch.jit, "load", None)
+    if loader is None:
+        from torch.jit._serialization import load as loader
+    return loader(stream, map_location=map_location)
+
+
 def _best_device():
     """Return the fastest available device: MPS > CUDA > CPU."""
     if torch.backends.mps.is_available():
@@ -35,7 +43,7 @@ class LamaInpaint(InpaintProcessor):
             with path.open("rb") as stream:
                 verify_stream(stream)
                 self.model = (
-                    torch.jit.load(stream, map_location="cpu").eval().to(self.device)
+                    _jit_load(stream, "cpu").eval().to(self.device)
                 )
         except (OSError, RuntimeError) as exc:
             raise ModelError(

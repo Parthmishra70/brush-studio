@@ -10,11 +10,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     TORCH_HOME=/models \
     BRUSH_STUDIO_DATA=/data \
     PORT=3000 \
-    HOST=0.0.0.0
+    HOST=0.0.0.0 \
+    SAM2_BUILD_CUDA=0
 
 # Small system libraries needed by OpenCV and the CPU build of PyTorch.
+# git is needed to install SAM2 from Meta's official repository.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libglib2.0-0 libgomp1 \
+    && apt-get install -y --no-install-recommends libglib2.0-0 libgomp1 git \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -31,7 +33,8 @@ RUN set -eu; \
     trusted=""; \
     for host in $PIP_TRUSTED_HOSTS; do trusted="$trusted --trusted-host $host"; done; \
     pip install --disable-pip-version-check $trusted -r requirements-torch.txt; \
-    pip install --disable-pip-version-check $trusted -r requirements.txt
+    pip install --disable-pip-version-check $trusted setuptools wheel; \
+    pip install --disable-pip-version-check $trusted --no-build-isolation -r requirements.txt
 
 COPY server.py ./
 COPY web ./web
@@ -42,7 +45,8 @@ COPY licenses ./licenses
 
 # /data keeps projects (videos, brush marks, results).
 # /models keeps the LaMa weights (about 196 MB, downloaded on first start).
-RUN mkdir -p /data /models
+# The SAM2 checkpoint (about 156 MB) downloads and verifies on first start.
+RUN mkdir -p /data /models /app/checkpoints
 VOLUME ["/data", "/models"]
 
 EXPOSE 3000

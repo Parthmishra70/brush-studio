@@ -17,8 +17,6 @@ cd /d "%~dp0"
 if "%PORT%"=="" set PORT=3000
 if "%HOST%"=="" set HOST=127.0.0.1
 
-set "SAM2_CKPT=checkpoints\sam2.1_hiera_tiny.pt"
-set "SAM2_URL=https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt"
 
 rem ── 1. Virtual environment ──────────────────────────────────────────────────
 if not exist ".venv\Scripts\python.exe" (
@@ -35,20 +33,20 @@ if errorlevel 1 (
   echo [studio] Installing Python packages (first run, may take a few minutes^) ...
   "%VPY%" -m pip install --disable-pip-version-check -q -r requirements-torch.txt
   if errorlevel 1 goto :fail
+  "%VPY%" -m pip install --disable-pip-version-check -q setuptools wheel
+  if errorlevel 1 goto :fail
   set SAM2_BUILD_CUDA=0
-  "%VPY%" -m pip install --disable-pip-version-check -q -r requirements.txt
+  rem SAM2 comes from Meta's official repo; no CUDA build, no build isolation
+  "%VPY%" -m pip install --disable-pip-version-check -q --no-build-isolation -r requirements.txt
   if errorlevel 1 goto :fail
   echo [studio] Packages installed.
 )
 
-rem ── 3. SAM2 checkpoint ──────────────────────────────────────────────────────
+rem ── 3. SAM2 checkpoint (download + SHA-256 check) ───────────────────────────
 if not exist "checkpoints" mkdir checkpoints
-if not exist "%SAM2_CKPT%" (
-  echo [studio] Downloading SAM2 checkpoint (~148 MB^) ...
-  curl -L --progress-bar -o "%SAM2_CKPT%" "%SAM2_URL%"
-  if errorlevel 1 goto :fail
-  echo [studio] SAM2 checkpoint saved.
-)
+echo [studio] Checking SAM2 checkpoint ...
+"%VPY%" -c "import server; raise SystemExit(0 if server.ensure_sam2_checkpoint() else 1)"
+if errorlevel 1 goto :fail
 
 rem ── 4. LaMa checkpoint (downloaded on first inference by model_store.py) ───
 rem    Nothing to do here — model_store.py handles it automatically.

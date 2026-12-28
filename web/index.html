@@ -138,7 +138,7 @@
         <input type="range" id="brushRange" min="8" max="160" step="1" value="34">
         <div class="brush-row">
           <div class="brush-preview"><span id="brushDot"></span></div>
-          <p class="hint">Paint over the watermark on the current frame. The mark is kept on every next frame. If the watermark moves, stop on that frame and paint it again there.</p>
+          <p class="hint">Paint over the watermark on the current frame. The mark is kept on every next frame. If the watermark moves, keep "Follow a moving watermark" on and the mark follows it.</p>
         </div>
         <button class="btn block accent-soft" id="previewBtn" disabled>
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -151,6 +151,10 @@
         <label class="check" title="Median over 3 frames inside the painted area. Reduces flicker.">
           <input type="checkbox" id="smoothChk" checked>
           <span>Smooth flicker (median of 3 frames)</span>
+        </label>
+        <label class="check" title="Move the painted mask with the watermark on every next frame.">
+          <input type="checkbox" id="trackChk" checked>
+          <span>Follow a moving watermark</span>
         </label>
       </div>
 
@@ -207,7 +211,7 @@
       <img id="previewImg" alt="Preview of the inpainted frame">
     </div>
     <div class="modal-foot">
-      <span class="muted small">LaMa removes only the painted area. Other pixels stay the same.</span>
+      <span class="muted small">Real pixels from nearby frames fill the mark. LaMa fills what is left.</span>
       <button class="btn ghost" id="previewClose2">Close</button>
     </div>
   </div>

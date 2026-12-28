@@ -7,5 +7,6 @@
 # Linux/Windows GPU (CUDA 12.1):
 #   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
 #
-torch>=2.3.0
-torchvision>=0.18.0
+# SAM2 requires torch>=2.5.1 and torchvision>=0.20.1.
+torch>=2.5.1
+torchvision>=0.20.1
